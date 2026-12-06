@@ -41,6 +41,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
 
       - name: Download Latvia extract (Geofabrik)
+        id: download
         run: |
           # «latest» у Geofabrik иногда ведёт на ещё не выложенный файл (23.11.2026: lithuania-261122 → 404),
           # тогда берём последний доступный файл с датой из списка папки
@@ -59,9 +60,22 @@ jobs:
             echo "::warning::latvia-latest недоступен, пробую $f"
             if get "$base/$f" 1; then exit 0; fi
           done
+          # Geofabrik не отвечает (curl 7 — нет соединения ~6 минут: Эстония 28.11 и 06.12, Литва 02.12.2026): второй заход через
+          # 15 минут, потом — пропуск дня, если опубликованная выгрузка свежая: сайт берёт вчерашнюю, письмо о сбое не нужно
+          echo "::warning::Geofabrik не отвечает, второй заход через 15 минут"
+          sleep 900
+          if get "$base-latest.osm.pbf" 2; then exit 0; fi
+          generated=$(curl -sSfL --retry 3 --max-time 30 "https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/meta.json" | grep -oE '"generated":"[^"]+"' | cut -d'"' -f4) || true
+          if [ -n "$generated" ] && [ $(( $(date +%s) - $(date -d "$generated" +%s) )) -lt 259200 ]; then
+            echo "::warning::Geofabrik недоступен: выгрузка за сегодня пропущена, на сайте остаётся выгрузка от $generated"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::error::Geofabrik недоступен, а опубликованной выгрузке больше трёх суток (${generated:-meta.json не прочитан})"
           exit 1
 
       - name: Cut Latvia by its official border
+        if: steps.download.outputs.skip != 'true'
         run: |
           # Выгрузка Geofabrik захватывает полосу соседних стран: режем по границе Латвии из самих данных
           osmium tags-filter latvia.osm.pbf r/ISO3166-1=LV -o border.osm.pbf --overwrite
@@ -70,6 +84,7 @@ jobs:
           osmium extract -p border-lv.geojson latvia.osm.pbf -o lv.osm.pbf --overwrite
 
       - name: Filter shops, pharmacies, malls, landmarks and bottle return machines
+        if: steps.download.outputs.skip != 'true'
         run: |
           osmium tags-filter lv.osm.pbf \
             nwr/shop=supermarket,convenience,wholesale,general,department_store,mall,doityourself,hardware,furniture,variety_store,chemist,cosmetics,perfumery,houseware,garden_centre,interior_decoration,household_linen,bed,clothes,books \
@@ -81,6 +96,7 @@ jobs:
           osmium export filtered.osm.pbf -f geojsonseq --add-unique-id=type_id --geometry-types=point,linestring,polygon -x print_record_separator=false -o filtered.geojsonseq --overwrite
 
       - name: Build JSON files
+        if: steps.download.outputs.skip != 'true'
         run: |
           export OSM_TIMESTAMP="$(osmium fileinfo -g header.option.osmosis_replication_timestamp latvia.osm.pbf || true)"
           mkdir -p out
@@ -88,15 +104,19 @@ jobs:
           touch out/.nojekyll
 
       - uses: actions/configure-pages@v6
+        if: steps.download.outputs.skip != 'true'
       - uses: actions/upload-pages-artifact@v5
+        if: steps.download.outputs.skip != 'true'
         with:
           path: out
 
       # Сразу после загрузки GitHub не всегда видит артефакт («No artifacts named github-pages», 24.11.2026 — у Латвии и Эстонии),
       # а сама публикация иногда падает («Deployment failed, try again later», 24.11.2026 — у Литвы): пауза и до трёх попыток
       - name: Wait for the artifact
+        if: steps.download.outputs.skip != 'true'
         run: sleep 20
       - id: deploy1
+        if: steps.download.outputs.skip != 'true'
         uses: actions/deploy-pages@v5
         continue-on-error: true
       - name: Pause before the second attempt
