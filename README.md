@@ -1,6 +1,6 @@
 # MazaCena OSM export
 
-Ежедневная выгрузка из OpenStreetMap для карты магазинов mazacena.lv (плагин DLE «MazaCena Stores»):
+Еженедельная выгрузка из OpenStreetMap для карты магазинов mazacena.lv (плагин DLE «MazaCena Stores»):
 продуктовые магазины и торговые центры, аптеки и промтовары, ориентиры (станции, автовокзалы, рынки, думы,
 больницы, почта, церкви, музеи) — только Латвия, обрезка по официальной границе.
 
@@ -18,7 +18,7 @@
 | `other.json` | `amenity=pharmacy`, `shop=doityourself, hardware, furniture, variety_store, chemist, cosmetics…` (+ одежда Pepco, Lindex, H&M, Sinsay, Reserved и книжные Jānis Roze) |
 | `places.json` | ориентиры с названием и автоматы приёма тары (`vending=bottle_return`) |
 
-Если объектов подозрительно мало, выгрузка не публикуется, и на Pages остаются вчерашние файлы.
+Если объектов подозрительно мало, выгрузка не публикуется, и на Pages остаются прежние файлы.
 
 ## Настройка (один раз)
 

@@ -1,4 +1,4 @@
-# Ежедневная выгрузка магазинов, аптек, торговых центров и ориентиров Латвии из OpenStreetMap
+# Еженедельная выгрузка магазинов, аптек, торговых центров и ориентиров Латвии из OpenStreetMap
 # для плагина MazaCena Stores. Результат публикуется на GitHub Pages:
 #   https://<пользователь>.github.io/<репозиторий>/meta.json, food.json, other.json, places.json
 
@@ -6,8 +6,11 @@ name: OSM export
 
 on:
   schedule:
-    # 00:15 UTC = 02:15 / 03:15 по Риге: свежая выгрузка Geofabrik к этому времени готова
-    - cron: '15 0 * * *'
+    # Раз в неделю (решение владельца 16.12.2026: магазины меняются редко). Расписание GitHub опаздывает, бывает на 10–12 часов:
+    # сайт проверяет выгрузку каждую ночь и загружает её, когда она новая.
+    # Вторник — запасной запуск: если субботняя выгрузка вышла, он сразу заканчивается
+    - cron: '5 16 * * 6'
+    - cron: '5 16 * * 2'
   workflow_dispatch:
   push:
     # Правка workflow или build.php сразу публикует свежую выгрузку: ручной запуск не нужен
@@ -28,7 +31,7 @@ concurrency:
 jobs:
   export:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120   # все повторы скачивания с паузами — до 75 минут: за час запуск не доходил до запасной ветки
     environment:
       name: github-pages
       url: ${{ steps.deploy3.outputs.page_url || steps.deploy2.outputs.page_url || steps.deploy1.outputs.page_url }}
@@ -43,6 +46,13 @@ jobs:
       - name: Download Latvia extract (Geofabrik)
         id: download
         run: |
+          # Запасной запуск по расписанию не нужен, если выгрузке меньше пяти дней (432000 с)
+          generated=$(curl -sSfL --retry 3 --max-time 30 "https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/meta.json" | grep -oE '"generated":"[^"]+"' | cut -d'"' -f4) || true
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ -n "$generated" ] && [ $(( $(date +%s) - $(date -d "$generated" +%s) )) -lt 432000 ]; then
+            echo "Выгрузка от $generated свежая, новая не нужна"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # «latest» у Geofabrik иногда ведёт на ещё не выложенный файл (23.11.2026: lithuania-261122 → 404),
           # тогда берём последний доступный файл с датой из списка папки
           base=https://download.geofabrik.de/europe/latvia
@@ -61,17 +71,16 @@ jobs:
             if get "$base/$f" 1; then exit 0; fi
           done
           # Geofabrik не отвечает (curl 7 — нет соединения ~6 минут: Эстония 28.11 и 06.12, Литва 02.12.2026): второй заход через
-          # 15 минут, потом — пропуск дня, если опубликованная выгрузка свежая: сайт берёт вчерашнюю, письмо о сбое не нужно
+          # 15 минут, потом — пропуск, если опубликованной выгрузке меньше девяти дней: сайт берёт её, письмо о сбое не нужно
           echo "::warning::Geofabrik не отвечает, второй заход через 15 минут"
           sleep 900
           if get "$base-latest.osm.pbf" 2; then exit 0; fi
-          generated=$(curl -sSfL --retry 3 --max-time 30 "https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/meta.json" | grep -oE '"generated":"[^"]+"' | cut -d'"' -f4) || true
-          if [ -n "$generated" ] && [ $(( $(date +%s) - $(date -d "$generated" +%s) )) -lt 259200 ]; then
-            echo "::warning::Geofabrik недоступен: выгрузка за сегодня пропущена, на сайте остаётся выгрузка от $generated"
+          if [ -n "$generated" ] && [ $(( $(date +%s) - $(date -d "$generated" +%s) )) -lt 777600 ]; then
+            echo "::warning::Geofabrik недоступен: выгрузка пропущена, на сайте остаётся выгрузка от $generated"
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "::error::Geofabrik недоступен, а опубликованной выгрузке больше трёх суток (${generated:-meta.json не прочитан})"
+          echo "::error::Geofabrik недоступен, а опубликованной выгрузке больше девяти дней (${generated:-meta.json не прочитан})"
           exit 1
 
       - name: Cut Latvia by its official border
