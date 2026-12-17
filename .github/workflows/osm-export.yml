@@ -31,7 +31,7 @@ concurrency:
 jobs:
   export:
     runs-on: ubuntu-latest
-    timeout-minutes: 120   # все повторы скачивания с паузами — до 75 минут: за час запуск не доходил до запасной ветки
+    timeout-minutes: 150   # скачивание со всеми заходами — до 120 минут
     environment:
       name: github-pages
       url: ${{ steps.deploy3.outputs.page_url || steps.deploy2.outputs.page_url || steps.deploy1.outputs.page_url }}
@@ -53,28 +53,45 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # «latest» у Geofabrik иногда ведёт на ещё не выложенный файл (23.11.2026: lithuania-261122 → 404),
-          # тогда берём последний доступный файл с датой из списка папки
+          # Geofabrik с 13.12.2026 то не отвечает, то отдаёт около 1 МБ/с: файл не успевал за 4 минуты, а каждая попытка начиналась
+          # с нуля (у Латвии запуск 16.12 так и не скачал файл). Теперь, как у Литвы, обрыв продолжается с того же места, целость
+          # проверяется по md5, заходов три с паузой 15 минут. Причина неудачи видна в аннотациях запуска.
           base=https://download.geofabrik.de/europe/latvia
-          # get адрес повторы: причина неудачи видна в аннотациях запуска
+          deadline=$(( SECONDS + 120 * 60 ))
+          # get <адрес файла> <минут на всё>
           get() {
-            local code=0
-            curl -sSfL --retry "$2" --retry-delay 60 --retry-all-errors --connect-timeout 30 --max-time 240 --speed-limit 100000 --speed-time 60 -o latvia.osm.pbf "$1" || code=$?
-            if [ "$code" -ne 0 ]; then echo "::warning::$1: curl $code"; fi
-            return "$code"
+            local end=$(( SECONDS + $2 * 60 )) code try md5
+            [ "$end" -le "$deadline" ] || end=$deadline
+            rm -f latvia.osm.pbf
+            for try in 1 2 3 4 5 6 7 8; do
+              [ "$SECONDS" -lt "$end" ] || break
+              code=0
+              curl -sSfL -C - --connect-timeout 30 --max-time $(( end - SECONDS )) --speed-limit 50000 --speed-time 60 -o latvia.osm.pbf "$1" || code=$?
+              if [ "$code" -eq 0 ]; then
+                md5=$(curl -sSfL --retry 5 --retry-delay 20 --retry-all-errors --connect-timeout 30 --max-time 60 "$1.md5" | cut -c1-32) || true
+                if [ -n "$md5" ] && [ "$(md5sum < latvia.osm.pbf | cut -c1-32)" = "$md5" ]; then
+                  echo "$1: $(stat -c %s latvia.osm.pbf) байт, md5 совпал"; return 0
+                fi
+                echo "::warning::$1: md5 не совпал или не загрузился"; return 1
+              fi
+              echo "::warning::$1: попытка $try, curl $code, скачано $(stat -c %s latvia.osm.pbf 2>/dev/null || echo 0) байт"
+              sleep 30
+            done
+            return 1
           }
-          if get "$base-latest.osm.pbf" 4; then exit 0; fi
-          files=$(curl -sSfL --retry 3 --retry-delay 30 --retry-all-errors --connect-timeout 30 --max-time 60 "$base/" | grep -oE 'latvia-[0-9]{6}\.osm\.pbf' | sort -ru | sed -n '1,2p') || true
-          if [ -z "$files" ]; then echo "::warning::список файлов $base/ не загрузился"; fi
-          for f in $files; do
-            echo "::warning::latvia-latest недоступен, пробую $f"
-            if get "$base/$f" 1; then exit 0; fi
+          for round in 1 2 3; do
+            if [ "$round" -gt 1 ]; then
+              [ $(( SECONDS + 900 )) -lt "$deadline" ] || break
+              echo "::warning::Geofabrik не отвечает, заход $round через 15 минут"; sleep 900
+            fi
+            # «latest» иногда ведёт на ещё не выложенный файл (23.11.2026: lithuania-261122 → 404): берём файлы с датой из списка папки
+            files=$(curl -sSfL --retry 3 --retry-delay 30 --retry-all-errors --connect-timeout 30 --max-time 60 "$base/" | grep -oE 'latvia-[0-9]{6}\.osm\.pbf' | sort -ru | sed -n '1,2p') || true
+            if [ -z "$files" ]; then echo "::warning::список файлов $base/ не загрузился"; fi
+            for f in $files; do
+              if get "$base/$f" 40; then exit 0; fi
+            done
           done
-          # Geofabrik не отвечает (curl 7 — нет соединения ~6 минут: Эстония 28.11 и 06.12, Литва 02.12.2026): второй заход через
-          # 15 минут, потом — пропуск, если опубликованной выгрузке меньше девяти дней: сайт берёт её, письмо о сбое не нужно
-          echo "::warning::Geofabrik не отвечает, второй заход через 15 минут"
-          sleep 900
-          if get "$base-latest.osm.pbf" 2; then exit 0; fi
+          # Пропуск, если опубликованной выгрузке меньше девяти дней: сайт берёт её, письмо о сбое не нужно
           if [ -n "$generated" ] && [ $(( $(date +%s) - $(date -d "$generated" +%s) )) -lt 777600 ]; then
             echo "::warning::Geofabrik недоступен: выгрузка пропущена, на сайте остаётся выгрузка от $generated"
             echo "skip=true" >> "$GITHUB_OUTPUT"
